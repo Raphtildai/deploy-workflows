@@ -1,0 +1,218 @@
+# Build in CI, then mirror the result to a cPanel account over SSH and restart the app.
+# Works for Node.js apps (Passenger), PHP/Laravel apps and static sites. See README.md.
+name: Deploy to cPanel (SSH)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to deploy. Defaults to the commit that triggered the caller.
+        type: string
+        default: ""
+      environment:
+        description: GitHub environment (for protection rules and environment secrets).
+        type: string
+        default: production
+      node_version:
+        description: Node.js version for the build. Empty skips Node setup (PHP or static projects).
+        type: string
+        default: "22"
+      php_version:
+        description: PHP version for the build (runs composer if composer.json exists). Empty skips PHP.
+        type: string
+        default: ""
+      build_command:
+        description: Shell command that produces the files to upload. Empty uploads the repository as is.
+        type: string
+        default: ""
+      local_dir:
+        description: Folder (after the build) mirrored to remote_dir.
+        type: string
+        default: "."
+      remote_dir:
+        description: Folder on the server, relative to the home directory, e.g. apps/myapp.
+        type: string
+        required: true
+      local_public_dir:
+        description: Optional second folder mirrored to remote_public_dir (a web app's static build).
+        type: string
+        default: ""
+      remote_public_dir:
+        description: Document root for local_public_dir, relative to home. Use a folder only this app uses.
+        type: string
+        default: ""
+      htaccess_block:
+        description: Optional file in the repository placed at the top of remote_public_dir/.htaccess.
+        type: string
+        default: ""
+      keep:
+        description: Newline-separated rsync patterns that are neither uploaded nor deleted on the server (uploads, .env, logs).
+        type: string
+        default: |
+          .env
+          .git/
+          node_modules/
+          tmp/
+          storage/
+          stderr.log
+      post_deploy_command:
+        description: Command run on the server in remote_dir after upload, before the restart (e.g. php artisan migrate --force).
+        type: string
+        default: ""
+      restart_dir:
+        description: Passenger application root, relative to home. Touching its tmp/restart.txt restarts the app. Empty skips.
+        type: string
+        default: ""
+      health_url:
+        description: URL that must answer 2xx after the deploy. Empty skips the check.
+        type: string
+        default: ""
+    secrets:
+      CPANEL_HOST: { required: true }
+      CPANEL_USER: { required: true }
+      CPANEL_SSH_KEY: { required: true }
+      CPANEL_KNOWN_HOSTS: { required: true }
+      CPANEL_SSH_PORT: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.health_url }}
+    # One deploy per app and environment at a time; a newer push waits instead of cancelling a half-finished upload.
+    concurrency:
+      group: cpanel-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - if: inputs.node_version != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - if: inputs.php_version != ''
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php_version }}
+
+      - if: inputs.php_version != ''
+        run: if [ -f composer.json ]; then composer install --no-dev --optimize-autoloader --no-interaction --no-progress; fi
+
+      - name: Build
+        if: inputs.build_command != ''
+        run: ${{ inputs.build_command }}
+
+      - name: Check paths
+        env:
+          REMOTE_DIR: ${{ inputs.remote_dir }}
+          REMOTE_PUBLIC_DIR: ${{ inputs.remote_public_dir }}
+          LOCAL_PUBLIC_DIR: ${{ inputs.local_public_dir }}
+        run: |
+          # rsync --delete into the home directory itself would wipe the account.
+          for dir in "$REMOTE_DIR" ${LOCAL_PUBLIC_DIR:+"$REMOTE_PUBLIC_DIR"}; do
+            case "${dir%/}" in
+              ""|"."|"~"|"/"|"public_html"|"~/public_html")
+                echo "::error::Refusing to deploy into '$dir': give the app a folder of its own (e.g. apps/myapp, or a subdomain's document root)."
+                exit 1 ;;
+            esac
+          done
+          # The second mirror would delete the first one's files (and vice versa) if they nested.
+          if [ -n "$LOCAL_PUBLIC_DIR" ]; then
+            case "${REMOTE_PUBLIC_DIR%/}/" in "${REMOTE_DIR%/}/"*)
+              echo "::error::remote_public_dir ($REMOTE_PUBLIC_DIR) must not be inside remote_dir ($REMOTE_DIR)."; exit 1 ;;
+            esac
+            case "${REMOTE_DIR%/}/" in "${REMOTE_PUBLIC_DIR%/}/"*)
+              echo "::error::remote_dir ($REMOTE_DIR) must not be inside remote_public_dir ($REMOTE_PUBLIC_DIR)."; exit 1 ;;
+            esac
+          fi
+
+      - name: Set up SSH
+        env:
+          HOST: ${{ secrets.CPANEL_HOST }}
+          USER: ${{ secrets.CPANEL_USER }}
+          PORT: ${{ secrets.CPANEL_SSH_PORT }}
+          KEY: ${{ secrets.CPANEL_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.CPANEL_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host deploy
+            HostName $HOST
+            User $USER
+            Port ${PORT:-22}
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+          EOF
+          ssh deploy true || { echo "::error::SSH login failed. Check CPANEL_HOST/USER/SSH_PORT, that the key is authorized in cPanel > SSH Access, and that CPANEL_KNOWN_HOSTS came from ssh-keyscan of this host."; exit 1; }
+
+      - name: Upload
+        env:
+          LOCAL_DIR: ${{ inputs.local_dir }}
+          REMOTE_DIR: ${{ inputs.remote_dir }}
+          LOCAL_PUBLIC_DIR: ${{ inputs.local_public_dir }}
+          REMOTE_PUBLIC_DIR: ${{ inputs.remote_public_dir }}
+          KEEP: ${{ inputs.keep }}
+        run: |
+          printf '%s\n' "$KEEP" | sed '/^[[:space:]]*$/d' > "$RUNNER_TEMP/keep"
+          ssh deploy "mkdir -p $(printf '%q' "$REMOTE_DIR")"
+          rsync -az --delete-after --exclude-from="$RUNNER_TEMP/keep" --exclude=.github/ \
+            "${LOCAL_DIR%/}/" "deploy:${REMOTE_DIR%/}/"
+          if [ -n "$LOCAL_PUBLIC_DIR" ]; then
+            ssh deploy "mkdir -p $(printf '%q' "$REMOTE_PUBLIC_DIR")"
+            # .htaccess holds cPanel's own lines for the app; .well-known holds SSL validation files.
+            rsync -az --delete-after --exclude=.htaccess --exclude=.well-known/ --exclude=cgi-bin/ \
+              "${LOCAL_PUBLIC_DIR%/}/" "deploy:${REMOTE_PUBLIC_DIR%/}/"
+          fi
+
+      - name: Update .htaccess
+        if: inputs.htaccess_block != ''
+        env:
+          BLOCK: ${{ inputs.htaccess_block }}
+          TARGET_DIR: ${{ inputs.remote_public_dir || inputs.remote_dir }}
+        run: |
+          scp -q "$BLOCK" deploy:.deploy-htaccess-block
+          ssh deploy "bash -s -- $(printf '%q' "$TARGET_DIR")" <<'EOF'
+          set -euo pipefail
+          f="$1/.htaccess"; touch "$f"
+          # Replace our block (if any) and keep every other line, including cPanel's.
+          awk '/^# BEGIN deploy-workflows$/{s=1;next} /^# END deploy-workflows$/{s=0;next} !s' "$f" > "$f.rest"
+          { echo "# BEGIN deploy-workflows"; cat ~/.deploy-htaccess-block; echo "# END deploy-workflows"; cat "$f.rest"; } > "$f.new"
+          mv "$f.new" "$f"; rm -f "$f.rest" ~/.deploy-htaccess-block
+          EOF
+
+      - name: Post-deploy command
+        if: inputs.post_deploy_command != ''
+        env:
+          REMOTE_DIR: ${{ inputs.remote_dir }}
+          CMD: ${{ inputs.post_deploy_command }}
+        run: ssh deploy "cd $(printf '%q' "$REMOTE_DIR") && $CMD"
+
+      - name: Restart app
+        if: inputs.restart_dir != ''
+        env:
+          RESTART_DIR: ${{ inputs.restart_dir }}
+        run: ssh deploy "cd $(printf '%q' "$RESTART_DIR") && mkdir -p tmp && touch tmp/restart.txt"
+
+      - name: Health check
+        if: inputs.health_url != ''
+        env:
+          URL: ${{ inputs.health_url }}
+        run: |
+          # Passenger starts the app on the first request after a restart, so allow time for boot and migrations.
+          for i in $(seq 1 24); do
+            if curl -fsS --max-time 20 "$URL"; then echo; echo "Healthy after attempt $i"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::$URL did not answer 2xx within 2 minutes. Check the app's log in cPanel (Setup Node.js App, or stderr.log in the app folder)."
+          exit 1

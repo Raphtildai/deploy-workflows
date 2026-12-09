@@ -1,0 +1,146 @@
+# deploy-workflows
+
+Reusable GitHub Actions workflows that deploy a project when you push. Each project adds one
+short workflow file that calls one of these; the build, upload and restart happen on GitHub.
+
+| Workflow | For | Needs on the server |
+| --- | --- | --- |
+| [`cpanel-ssh.yml`](.github/workflows/cpanel-ssh.yml) | cPanel: Node.js (Passenger), PHP/Laravel, static sites | SSH access |
+| [`cpanel-ftp.yml`](.github/workflows/cpanel-ftp.yml) | cPanel without SSH: PHP, static sites, simple Node.js apps | FTP account |
+| [`docker-vps.yml`](.github/workflows/docker-vps.yml) | Any server with Docker Compose | SSH access, Docker |
+
+Callers refer to a version: `Raphtildai/deploy-workflows/.github/workflows/cpanel-ssh.yml@main`.
+Once this settles, tag a release (`git tag v1 && git push --tags`) and use `@v1`, so a change here
+cannot break every project at once.
+
+This repository must be **public**, or private with Settings › Actions › General › Access set to
+"Accessible from repositories owned by the user", for other repositories to call it.
+
+## Adding a project
+
+### Node.js app on cPanel (SSH)
+
+```yaml
+# .github/workflows/deploy.yml
+name: Deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    uses: Raphtildai/deploy-workflows/.github/workflows/cpanel-ssh.yml@main
+    with:
+      build_command: npm ci && npm run build && npm prune --omit=dev
+      remote_dir: apps/myapp          # cPanel "Application root"
+      restart_dir: apps/myapp
+      keep: |
+        .env
+        /tmp/
+        /stderr.log
+        /uploads/
+      health_url: https://myapp.example.com/health
+    secrets: inherit
+```
+
+This uploads your `node_modules`. If the host uses CloudLinux's "Setup Node.js App" and refuses a
+`node_modules` folder in the application root, either keep `node_modules/` in `keep` and press
+"Run NPM Install" there after dependency changes, or put dependencies one folder above the
+application root (Node looks in parent folders). [Mizani's deploy](https://github.com/Raphtildai/inventory-management/tree/master/deploy/cpanel) does the latter.
+
+### Laravel on cPanel (SSH)
+
+```yaml
+    uses: Raphtildai/deploy-workflows/.github/workflows/cpanel-ssh.yml@main
+    with:
+      php_version: "8.3"
+      build_command: npm ci && npm run build      # front-end assets, if any
+      remote_dir: apps/mylaravel                  # point the domain's document root at apps/mylaravel/public
+      keep: |
+        .env
+        /storage/
+        /bootstrap/cache/
+        /public/storage
+        node_modules/
+      post_deploy_command: php artisan migrate --force && php artisan optimize
+      health_url: https://mylaravel.example.com/up
+    secrets: inherit
+```
+
+### Static site or React/Vite build on cPanel
+
+```yaml
+    uses: Raphtildai/deploy-workflows/.github/workflows/cpanel-ssh.yml@main
+    with:
+      build_command: npm ci && npm run build
+      local_dir: dist
+      remote_dir: mysite.example.com              # the domain's document root
+      keep: |
+        .htaccess
+        .well-known/
+```
+
+### No SSH: FTP
+
+```yaml
+    uses: Raphtildai/deploy-workflows/.github/workflows/cpanel-ftp.yml@main
+    with:
+      build_command: npm ci && npm run build
+      local_dir: dist
+      remote_dir: mysite.example.com/
+    secrets: inherit                              # FTP_SERVER, FTP_USERNAME, FTP_PASSWORD
+```
+
+### Docker on a VPS
+
+```yaml
+    permissions:
+      contents: read
+      packages: write
+    uses: Raphtildai/deploy-workflows/.github/workflows/docker-vps.yml@main
+    with:
+      images: '[{"name":"myapp","dockerfile":"Dockerfile"}]'
+      remote_dir: /srv/myapp                      # holds docker-compose.yml and .env
+      health_url: https://myapp.example.com/health
+    secrets: inherit                              # VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_KNOWN_HOSTS
+```
+
+The server's compose file uses `image: ghcr.io/<owner>/myapp:${TAG:-latest}`. If the package is
+private, sign the server in once: `docker login ghcr.io` with a token that has `read:packages`.
+
+## Secrets
+
+Set these once per repository (Settings › Secrets and variables › Actions), or once for all
+repositories as organization secrets.
+
+**cPanel over SSH**
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "github-deploy" -f deploy-key
+ssh-keyscan -p PORT HOST > known-hosts
+```
+
+In cPanel › SSH Access › Manage SSH Keys, import `deploy-key.pub` and click **Authorize**. Then:
+
+```sh
+gh secret set CPANEL_HOST --body "HOST"
+gh secret set CPANEL_USER --body "CPANEL_ACCOUNT"
+gh secret set CPANEL_SSH_PORT --body "PORT"          # optional, default 22
+gh secret set CPANEL_SSH_KEY < deploy-key
+gh secret set CPANEL_KNOWN_HOSTS < known-hosts
+rm deploy-key deploy-key.pub known-hosts
+```
+
+`CPANEL_KNOWN_HOSTS` pins the server's identity, so a deploy cannot be redirected to another
+machine. If the host changes its SSH keys, run `ssh-keyscan` again and update the secret.
+
+The same key can serve every project on one cPanel account.
+
+## Safety rails
+
+- Uploads use `rsync --delete`: files on the server that are not in the build are removed,
+  except paths listed in `keep`. Put everything the server writes (uploads, logs, `.env`) in `keep`.
+- Deploying into the home folder or `public_html` itself is refused; give each app its own folder.
+- One deploy per project and environment runs at a time; a newer one waits.
+- A failed health check marks the run red, so you see it in GitHub and get an email.
+- Each workflow uses a GitHub environment (`production` by default). Add a required reviewer to it
+  under Settings › Environments if you want to approve deploys by hand.

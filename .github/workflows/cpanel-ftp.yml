@@ -1,0 +1,114 @@
+# For hosts without SSH access: build in CI, then sync over FTPS. Only changed files are sent
+# (the action keeps a small state file on the server). Commands cannot run on the server, but a
+# Node.js app can still be restarted: uploading a new tmp/restart.txt tells Passenger to reload.
+name: Deploy to cPanel (FTP)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
+      environment:
+        type: string
+        default: production
+      node_version:
+        description: Empty skips Node setup.
+        type: string
+        default: "22"
+      php_version:
+        description: Runs composer install --no-dev if composer.json exists. Empty skips PHP.
+        type: string
+        default: ""
+      build_command:
+        type: string
+        default: ""
+      local_dir:
+        description: Folder to upload, after the build.
+        type: string
+        default: "."
+      remote_dir:
+        description: Folder on the server as the FTP account sees it, ending in a slash, e.g. public_html/ or apps/myapp/.
+        type: string
+        required: true
+      exclude:
+        description: Newline-separated glob patterns not uploaded (and never deleted on the server).
+        type: string
+        default: |
+          **/.git*
+          **/.git*/**
+          **/node_modules/**
+          .env
+      passenger_restart:
+        description: Upload tmp/restart.txt so a Node.js (Passenger) app restarts.
+        type: boolean
+        default: false
+      health_url:
+        type: string
+        default: ""
+    secrets:
+      FTP_SERVER: { required: true }
+      FTP_USERNAME: { required: true }
+      FTP_PASSWORD: { required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.health_url }}
+    concurrency:
+      group: cpanel-ftp-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - if: inputs.node_version != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - if: inputs.php_version != ''
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php_version }}
+
+      - if: inputs.php_version != ''
+        run: if [ -f composer.json ]; then composer install --no-dev --optimize-autoloader --no-interaction --no-progress; fi
+
+      - name: Build
+        if: inputs.build_command != ''
+        run: ${{ inputs.build_command }}
+
+      - name: Restart marker
+        if: inputs.passenger_restart
+        env:
+          LOCAL_DIR: ${{ inputs.local_dir }}
+        run: mkdir -p "$LOCAL_DIR/tmp" && date -u +%FT%TZ > "$LOCAL_DIR/tmp/restart.txt"
+
+      - uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          local-dir: ${{ endsWith(inputs.local_dir, '/') && inputs.local_dir || format('{0}/', inputs.local_dir) }}
+          server-dir: ${{ inputs.remote_dir }}
+          exclude: ${{ inputs.exclude }}
+
+      - name: Health check
+        if: inputs.health_url != ''
+        env:
+          URL: ${{ inputs.health_url }}
+        run: |
+          for i in $(seq 1 24); do
+            if curl -fsS --max-time 20 "$URL" >/dev/null; then echo "Healthy after attempt $i"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::$URL did not answer 2xx within 2 minutes."
+          exit 1
