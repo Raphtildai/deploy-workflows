@@ -79,9 +79,9 @@ application root (Node looks in parent folders). [Mizani's deploy](https://githu
         .well-known/
 ```
 
-If the build needs values kept as repository secrets (React's `REACT_APP_*`, Vite's `VITE_*`), add
-`build_env_prefix: REACT_APP_` and `secrets: inherit`: every secret with that prefix becomes an
-environment variable for the build only. A caller's `with:` cannot carry secrets, hence the prefix.
+If the build needs values kept as secrets (React's `REACT_APP_*`, Vite's `VITE_*`), put the lines of your
+`.env` in one repository secret named `BUILD_ENV` and call with `secrets: inherit`: it is written to
+`.env` before the build. Works with both cPanel workflows.
 
 ### No SSH: FTP
 
@@ -94,7 +94,7 @@ environment variable for the build only. A caller's `with:` cannot carry secrets
     secrets: inherit                              # FTP_SERVER, FTP_USERNAME, FTP_PASSWORD
 ```
 
-`build_env_prefix` works here too. Use this route when the host blocks incoming SSH from GitHub's
+Use this route when the host blocks incoming SSH from GitHub's
 runners (the SSH workflow then fails at "Set up SSH").
 
 ### Docker on a VPS
