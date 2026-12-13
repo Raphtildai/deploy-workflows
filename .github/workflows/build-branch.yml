@@ -1,0 +1,99 @@
+# For hosts that GitHub cannot reach (no SSH, no working FTP accounts): build in CI and
+# publish the result to a branch of the same repository. The server pulls that branch on
+# a schedule with server/pull-deploy.sh, so no server login is stored in GitHub.
+# See README.md, "Pull deploy".
+name: Build to a deploy branch
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build. Defaults to the commit that triggered the caller.
+        type: string
+        default: ""
+      node_version:
+        description: Node.js version for the build. Empty skips Node setup.
+        type: string
+        default: "22"
+      php_version:
+        description: Runs composer install --no-dev if composer.json exists. Empty skips PHP.
+        type: string
+        default: ""
+      build_command:
+        description: Shell command that produces the files to publish. Empty publishes the repository as is.
+        type: string
+        default: ""
+      local_dir:
+        description: Folder (after the build) whose contents become the branch.
+        type: string
+        default: "."
+      branch:
+        description: Branch that receives the build. It is replaced on every run (one commit, no history).
+        type: string
+        default: deploy
+    secrets:
+      BUILD_ENV:
+        description: Optional dotenv lines the build needs (REACT_APP_*, VITE_*), written to .env before the build.
+        required: false
+
+# The caller's job must grant contents: write as well.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # A newer push waits for the running build instead of racing it to the branch.
+    concurrency:
+      group: build-branch-${{ github.repository }}-${{ inputs.branch }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - if: inputs.node_version != ''
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - if: inputs.php_version != ''
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php_version }}
+
+      - if: inputs.php_version != ''
+        run: if [ -f composer.json ]; then composer install --no-dev --optimize-autoloader --no-interaction --no-progress; fi
+
+      - name: Build
+        if: inputs.build_command != ''
+        env:
+          BUILD_ENV: ${{ secrets.BUILD_ENV }}
+        run: |
+          # Optional BUILD_ENV secret: dotenv lines the build needs, written to .env.
+          if [ -n "$BUILD_ENV" ]; then printf '%s\n' "$BUILD_ENV" > .env; fi
+          ${{ inputs.build_command }}
+
+      - name: Publish to the branch
+        env:
+          LOCAL_DIR: ${{ inputs.local_dir }}
+          BRANCH: ${{ inputs.branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TOKEN: ${{ github.token }}
+        run: |
+          # Force-pushing a one-commit branch over the source branch would erase its history.
+          case "$BRANCH" in ""|main|master|"$DEFAULT_BRANCH")
+            echo "::error::Refusing to publish the build to '$BRANCH': use a branch of its own, e.g. deploy."; exit 1 ;;
+          esac
+          [ -d "$LOCAL_DIR" ] || { echo "::error::'$LOCAL_DIR' does not exist after the build."; exit 1; }
+          # Copy, so publishing "." (no build step) does not turn the checkout itself into the new repository.
+          out="$RUNNER_TEMP/publish"; rm -rf "$out"; mkdir -p "$out"
+          tar -C "$LOCAL_DIR" --exclude=./.git --exclude=./.github --exclude=./.env -cf - . | tar -C "$out" -xf -
+          cd "$out"
+          git init -q -b "$BRANCH"
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Build of ${GITHUB_SHA::7}" -m "From $GITHUB_REPOSITORY@$GITHUB_SHA, run $GITHUB_RUN_ID."
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
+          echo "Published $(git ls-files | wc -l) files to $BRANCH. The server picks them up on its next pull."

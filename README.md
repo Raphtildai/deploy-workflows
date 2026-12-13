@@ -8,6 +8,7 @@ short workflow file that calls one of these; the build, upload and restart happe
 | [`cpanel-ssh.yml`](.github/workflows/cpanel-ssh.yml) | cPanel: Node.js (Passenger), PHP/Laravel, static sites | SSH access |
 | [`cpanel-ftp.yml`](.github/workflows/cpanel-ftp.yml) | cPanel without SSH: PHP, static sites, simple Node.js apps | FTP account |
 | [`docker-vps.yml`](.github/workflows/docker-vps.yml) | Any server with Docker Compose | SSH access, Docker |
+| [`build-branch.yml`](.github/workflows/build-branch.yml) + [`server/pull-deploy.sh`](server/pull-deploy.sh) | Hosts GitHub cannot reach (incoming SSH blocked, FTP sub-accounts refused) | A cron job; git |
 
 Callers refer to a version: `Raphtildai/deploy-workflows/.github/workflows/cpanel-ssh.yml@main`.
 Once this settles, tag a release (`git tag v1 && git push --tags`) and use `@v1`, so a change here
@@ -113,6 +114,67 @@ runners (the SSH workflow then fails at "Set up SSH").
 
 The server's compose file uses `image: ghcr.io/<owner>/myapp:${TAG:-latest}`. If the package is
 private, sign the server in once: `docker login ghcr.io` with a token that has `read:packages`.
+
+## Pull deploy (the host cannot be reached from GitHub)
+
+GitHub builds the project and publishes the result to a `deploy` branch of the same repository.
+A cron job on the server runs [`server/pull-deploy.sh`](server/pull-deploy.sh), which fetches that
+branch for every site it knows and updates the site's folder when there is a new build. No server
+login is stored in GitHub; the server holds one read-only GitHub token.
+
+### Per project
+
+```yaml
+# .github/workflows/deploy.yml
+name: Deploy
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+jobs:
+  deploy:
+    permissions:
+      contents: write                             # to push the deploy branch
+    uses: Raphtildai/deploy-workflows/.github/workflows/build-branch.yml@main
+    with:
+      build_command: npm ci && npm run build
+      local_dir: build                            # or dist
+    secrets: inherit                              # BUILD_ENV, if the build needs .env values
+```
+
+Then add one line to `~/.pull-deploy/sites` on the server (and the repository to the token, if
+it is private):
+
+```
+OWNER/REPO  deploy  path/to/document-root  [command run after each update]
+```
+
+Build-time values (`REACT_APP_*`, `VITE_*`) go in the repository secret `BUILD_ENV`, as `.env` lines.
+Runtime values of a server app stay in its `.env` on the server, which an update never touches.
+
+### Once per server (cPanel › Terminal)
+
+```sh
+mkdir -p ~/.pull-deploy && chmod 700 ~/.pull-deploy
+curl -fsSL https://raw.githubusercontent.com/Raphtildai/deploy-workflows/main/server/pull-deploy.sh -o ~/.pull-deploy/pull-deploy.sh
+chmod 700 ~/.pull-deploy/pull-deploy.sh
+# Private repositories: a fine-grained token (github.com › Settings › Developer settings),
+# "Only select repositories", permission Contents: Read-only.
+read -rsp "GitHub token: " T; echo; printf '%s' "$T" > ~/.pull-deploy/token; unset T; chmod 600 ~/.pull-deploy/token
+```
+
+Add the cron job (cPanel › Cron Jobs, every 5 minutes):
+
+```
+*/5 * * * * $HOME/.pull-deploy/pull-deploy.sh
+```
+
+Run `~/.pull-deploy/pull-deploy.sh; tail ~/.pull-deploy/log` to deploy straight away and see the result.
+Updating the script later is the same `curl` line.
+
+An update writes the files of the new build, removes files the previous build had and the new one
+does not, and leaves everything else in the folder alone (`.well-known/`, `.env`, uploads). Targets
+outside the home folder, the home folder itself and `public_html` itself are refused.
 
 ## Secrets
 
