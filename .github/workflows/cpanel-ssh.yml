@@ -72,10 +72,13 @@ on:
         type: string
         default: ""
     secrets:
-      CPANEL_HOST: { required: true }
-      CPANEL_USER: { required: true }
-      CPANEL_SSH_KEY: { required: true }
-      CPANEL_KNOWN_HOSTS: { required: true }
+    # Not "required": GitHub checks required secrets in the calling repository,
+    # where environment secrets (Settings > Environments) are invisible, so a
+    # deploy failed even with them set. The "Set up SSH" step checks them instead.
+      CPANEL_HOST: { required: false }
+      CPANEL_USER: { required: false }
+      CPANEL_SSH_KEY: { required: false }
+      CPANEL_KNOWN_HOSTS: { required: false }
       CPANEL_SSH_PORT: { required: false }
 
 permissions:
@@ -154,6 +157,15 @@ jobs:
           KEY: ${{ secrets.CPANEL_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.CPANEL_KNOWN_HOSTS }}
         run: |
+          missing=""
+          [ -n "$HOST" ] || missing="$missing CPANEL_HOST"
+          [ -n "$USER" ] || missing="$missing CPANEL_USER"
+          [ -n "$KEY" ] || missing="$missing CPANEL_SSH_KEY"
+          [ -n "$KNOWN_HOSTS" ] || missing="$missing CPANEL_KNOWN_HOSTS"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets:$missing. Set them under the calling repository's Settings > Secrets and variables > Actions (repository secrets), or as secrets of the '${{ inputs.environment }}' environment, and call this workflow with secrets: inherit."
+            exit 1
+          fi
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
