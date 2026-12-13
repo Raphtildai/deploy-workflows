@@ -79,6 +79,10 @@ application root (Node looks in parent folders). [Mizani's deploy](https://githu
         .well-known/
 ```
 
+If the build needs values kept as repository secrets (React's `REACT_APP_*`, Vite's `VITE_*`), add
+`build_env_prefix: REACT_APP_` and `secrets: inherit`: every secret with that prefix becomes an
+environment variable for the build only. A caller's `with:` cannot carry secrets, hence the prefix.
+
 ### No SSH: FTP
 
 ```yaml
