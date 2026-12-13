@@ -12,7 +12,8 @@
 #
 # ~/.pull-deploy/token (optional, chmod 600): a read-only GitHub token, needed for
 # private repositories. It is passed to git through a credential helper, never on a
-# command line.
+# command line. Whitespace in the file (a pasted line break, a browser terminal's
+# carriage return) is ignored.
 #
 # What an update does: files in the new build are written, files the previous build
 # had and the new one does not are removed, and every other file in TARGET_DIR
@@ -37,7 +38,7 @@ flock -n 9 || exit 0
 # The token is read by the credential helper at fetch time, so it never appears in ps.
 creds=()
 if [ -s "$DIR/token" ]; then
-  creds=(-c "credential.helper=" -c "credential.helper=!f() { echo username=x-access-token; printf 'password=%s\n' \"\$(cat '$DIR/token')\"; }; f")
+  creds=(-c "credential.helper=" -c "credential.helper=!f() { echo username=x-access-token; printf 'password=%s\n' \"\$(tr -d '[:space:]' < '$DIR/token')\"; }; f")
 fi
 
 status=0
