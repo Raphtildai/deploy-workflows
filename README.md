@@ -160,7 +160,11 @@ curl -fsSL https://raw.githubusercontent.com/Raphtildai/deploy-workflows/main/se
 chmod 700 ~/.pull-deploy/pull-deploy.sh
 # Private repositories: a fine-grained token (github.com › Settings › Developer settings),
 # "Only select repositories", permission Contents: Read-only.
-read -rsp "GitHub token: " T; echo; printf '%s' "$T" > ~/.pull-deploy/token; unset T; chmod 600 ~/.pull-deploy/token
+# Paste it into the file on its own (not as part of a block of commands), then Ctrl+O, Enter, Ctrl+X:
+nano ~/.pull-deploy/token
+chmod 600 ~/.pull-deploy/token
+# Should print 200 (401: wrong token; 404: the token cannot see that repository):
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(tr -d '[:space:]' < ~/.pull-deploy/token)" https://api.github.com/repos/OWNER/REPO
 ```
 
 Add the cron job (cPanel › Cron Jobs, every 5 minutes):
