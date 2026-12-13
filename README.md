@@ -94,6 +94,9 @@ environment variable for the build only. A caller's `with:` cannot carry secrets
     secrets: inherit                              # FTP_SERVER, FTP_USERNAME, FTP_PASSWORD
 ```
 
+`build_env_prefix` works here too. Use this route when the host blocks incoming SSH from GitHub's
+runners (the SSH workflow then fails at "Set up SSH").
+
 ### Docker on a VPS
 
 ```yaml

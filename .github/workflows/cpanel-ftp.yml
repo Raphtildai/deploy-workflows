@@ -23,6 +23,10 @@ on:
       build_command:
         type: string
         default: ""
+      build_env_prefix:
+        description: Caller secrets (passed with secrets inherit) whose names start with this prefix become environment variables for the build, e.g. REACT_APP_ or VITE_. Empty passes none.
+        type: string
+        default: ""
       local_dir:
         description: Folder to upload, after the build.
         type: string
@@ -83,7 +87,16 @@ jobs:
 
       - name: Build
         if: inputs.build_command != ''
-        run: ${{ inputs.build_command }}
+        env:
+          PREFIX: ${{ inputs.build_env_prefix }}
+          ALL_SECRETS: ${{ inputs.build_env_prefix != '' && toJSON(secrets) || '{}' }}
+        run: |
+          # Secrets cannot be passed through a caller's `with:`, so the build reads them by prefix.
+          if [ -n "$PREFIX" ]; then
+            eval "$(jq -r --arg p "$PREFIX" 'to_entries[] | select(.key | startswith($p)) | "export \(.key)=\(.value | @sh)"' <<<"$ALL_SECRETS")"
+          fi
+          unset ALL_SECRETS
+          ${{ inputs.build_command }}
 
       - name: Restart marker
         if: inputs.passenger_restart
