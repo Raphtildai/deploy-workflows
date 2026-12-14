@@ -176,6 +176,23 @@ Add the cron job (cPanel › Cron Jobs, every 5 minutes):
 Run `~/.pull-deploy/pull-deploy.sh; tail ~/.pull-deploy/log` to deploy straight away and see the result.
 Updating the script later is the same `curl` line.
 
+### When the account runs out of processes
+
+Shared hosts limit how many processes (and threads) an account may run; when they are used up,
+even cPanel's Terminal will not open. [`server/rescue.sh`](server/rescue.sh) is a watchdog that
+works without a terminal. Install it from cPanel's web pages:
+
+1. File Manager › home folder › **+ File** `rescue.sh` › Edit › paste the contents of
+   [`server/rescue.sh`](server/rescue.sh) › Save.
+2. Cron Jobs › Once Per Minute › command `bash $HOME/rescue.sh >/dev/null 2>&1`.
+
+Every minute it ends deploy and git processes stuck for over 10 minutes, and when the account is
+busy it saves the list of processes to `~/rescue-snapshots.txt` (what uses them). To stop
+everything the account runs, create an empty file named `RESCUE` in the home folder with File
+Manager: within a minute all processes are stopped, the list is saved first, and the file is
+removed. Node apps under Passenger start again on their next visit. The log is
+`~/rescue-log.txt`.
+
 An update writes the files of the new build, removes files the previous build had and the new one
 does not, and leaves everything else in the folder alone (`.well-known/`, `.env`, uploads). Targets
 outside the home folder, the home folder itself and `public_html` itself are refused.
