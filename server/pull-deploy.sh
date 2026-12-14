@@ -27,6 +27,15 @@ SITES="$DIR/sites"
 LOG="$DIR/log"
 mkdir -p "$DIR/repos"
 
+# Shared hosts (CloudLinux) count every thread toward the account's process limit, and git
+# would start one thread per CPU core (dozens on a shared server) to fetch, check out and
+# pack. Alongside the account's running apps that can exhaust the limit, so: one thread,
+# low priority, no automatic gc.
+git() {
+  nice -n 15 git -c pack.threads=1 -c index.threads=1 -c core.preloadIndex=false \
+    -c checkout.workers=1 -c gc.auto=0 -c pack.windowMemory=64m "$@"
+}
+
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
 
 # One run at a time: cron may start the next before a slow fetch finishes.
