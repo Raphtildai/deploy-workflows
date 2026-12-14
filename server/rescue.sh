@@ -4,7 +4,7 @@
 #
 # Every run:
 #   - ends deploy and git processes stuck for over 10 minutes (pull-deploy.sh, git)
-#   - when the account runs many threads (over RESCUE_WARN, default 60), writes the list of
+#   - when the account runs many threads (over RESCUE_WARN, default 35; cPanel accounts often allow 50), writes the list of
 #     processes to ~/rescue-snapshots.txt, at most every 10 minutes, to show what uses them
 #
 # Rescue on demand: create an empty file named RESCUE in the home folder (File Manager ›
@@ -19,7 +19,7 @@
 # RESCUE_DRY_RUN=1 lists what would be stopped without stopping anything.
 set -u
 
-WARN="${RESCUE_WARN:-60}"
+WARN="${RESCUE_WARN:-35}"
 STUCK_SEC="${RESCUE_STUCK_SEC:-600}"
 TRIGGER="$HOME/RESCUE"
 LOG="$HOME/rescue-log.txt"
